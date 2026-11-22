@@ -8,9 +8,6 @@ public class QBCustomerSyncService implements Queueable, Database.AllowsCallouts
 
     public void execute(QueueableContext qc) {
 
-        // Check recurssive
-        CheckRecurssive.isRecurssive=true;
-
         List<Account> accounts = [ SELECT Id, Name, Customer_Email__c, QuickBooks_Id__c, QuickBooks_Sync_Token__c,
                    ShippingCity, ShippingStreet, ShippingState, ShippingCountry,
                    ShippingPostalCode, Phone, BillingCity, BillingStreet,
@@ -22,37 +19,51 @@ public class QBCustomerSyncService implements Queueable, Database.AllowsCallouts
 
         QBCallout callout = new QBCallout();
 
+        List<Account> sucessfulUpdates = new List<Account> ();
+
         for (Account acc : accounts) {
+            try{
+                // Query existing customer in QB
+                QBCustomerJSON existing = callout.getCustomer(acc);
 
-            // Query existing customer in QB
-            QBCustomerJSON remoteCustomer = callout.getCustomer(acc);
+                if (existing != null &&
+                    existing.QueryResponse != null &&
+                    existing.QueryResponse.Customer != null &&
+                    existing.QueryResponse.Customer.size() == 1) {
 
-            if (remoteCustomer != null &&
-                remoteCustomer.QueryResponse != null &&
-                remoteCustomer.QueryResponse.Customer != null &&
-                remoteCustomer.QueryResponse.Customer.size() == 1) {
+                    QBCustomerJSON.Customer qbCustomer = existing.QueryResponse.Customer[0];
+                    acc.QuickBooks_Id__c = qbCustomer.Id;
+                    acc.QuickBooks_Sync_Token__c = qbCustomer.SyncToken;
+                }
 
-                QBCustomerJSON.Customer c = remoteCustomer.QueryResponse.Customer[0];
-                acc.QuickBooks_Id__c = c.Id;
-                acc.QuickBooks_Sync_Token__c = c.SyncToken;
+                // Push/update in QB
+                QBCustomerResponseJSON response = callout.createCustomerCall(acc);
+
+                if (response != null && response.Customer != null && String.isNotBlank(response.Customer.id)) {
+                    sucessfulUpdates.add(new Account(
+                        Id = acc.Id,
+                        QuickBooks_Id__c = response.Customer.Id,
+                        QuickBooks_Sync_Token__c = response.Customer.SyncToken,
+                        QB_Sync__c = false
+                    ));
+                }
             }
-
-            // Push/update in QB
-            QBCustomerResponseJSON result = callout.createCustomerCall(acc);
-
-            if (result != null && result.Customer != null) {
-                acc.QuickBooks_Id__c = result.Customer.Id;
-                acc.QuickBooks_Sync_Token__c = result.Customer.SyncToken;
+            catch (Exception ex) {
+                System.debug(logLevel.Error, 'Customer Sync Failed');
             }
-
-            acc.QB_Sync__c = false; //Uncheck the QB Sync checkbox
-            
-            callout.updateRefreshToken();
         }
 
-        update accounts;
+        callout.updateRefreshToken();
 
-        // Check recurssive
-        CheckRecurssive.isRecurssive=false;
+        if(!sucessfulUpdates.isEmpty()){
+            try{
+                CheckRecurssive.isRecurssive=true;
+                Database.update(sucessfulUpdates, false);
+            }
+            finally{
+                CheckRecurssive.isRecurssive=false;
+            }
+        }
+
     }
 }
